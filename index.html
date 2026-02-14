@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>3D クレーンゲーム</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  overflow: hidden;
+  touch-action: none;
+  background: #000;
+  font-family: 'Helvetica Neue', Arial, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+canvas { display: block; }
+
+#ui-overlay {
+  position: fixed;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  z-index: 10;
+}
+
+#score-panel {
+  position: absolute;
+  top: 12px; left: 50%;
+  transform: translateX(-50%);
+  background: rgba(0,0,0,0.7);
+  color: #fff;
+  padding: 8px 24px;
+  border-radius: 20px;
+  font-size: 18px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  border: 2px solid rgba(255,200,0,0.6);
+  text-shadow: 0 0 8px rgba(255,200,0,0.5);
+}
+
+#credits {
+  position: absolute;
+  top: 12px; right: 16px;
+  background: rgba(0,0,0,0.7);
+  color: #ffd700;
+  padding: 8px 16px;
+  border-radius: 20px;
+  font-size: 16px;
+  font-weight: bold;
+  border: 2px solid rgba(255,200,0,0.4);
+}
+
+#insert-coin {
+  position: absolute;
+  top: 12px; left: 16px;
+  background: rgba(255,200,0,0.9);
+  color: #222;
+  padding: 8px 14px;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: bold;
+  pointer-events: auto;
+  cursor: pointer;
+  border: 2px solid #ffa500;
+}
+#insert-coin:active { transform: scale(0.95); }
+
+#joystick-zone {
+  position: absolute;
+  bottom: 20px; left: 20px;
+  width: 140px; height: 140px;
+  pointer-events: auto;
+}
+#joystick-base {
+  width: 140px; height: 140px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.15);
+  border: 3px solid rgba(255,255,255,0.3);
+  position: relative;
+}
+#joystick-knob {
+  width: 56px; height: 56px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,0.8), rgba(255,255,255,0.3));
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 10px rgba(255,255,255,0.3);
+}
+
+#drop-btn {
+  position: absolute;
+  bottom: 40px; right: 30px;
+  width: 100px; height: 100px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ff4444, #cc0000);
+  border: 4px solid rgba(255,100,100,0.6);
+  color: #fff;
+  font-size: 15px;
+  font-weight: bold;
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+  box-shadow: 0 4px 15px rgba(255,0,0,0.4);
+}
+#drop-btn:active { transform: scale(0.92); }
+#drop-btn.disabled {
+  background: radial-gradient(circle, #666, #444);
+  border-color: rgba(150,150,150,0.4);
+  box-shadow: none;
+}
+
+#message {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  color: #ffd700;
+  font-size: 32px;
+  font-weight: bold;
+  text-shadow: 0 0 20px rgba(255,200,0,0.8);
+  opacity: 0;
+  transition: opacity 0.3s;
+  text-align: center;
+}
+#message.show { opacity: 1; }
+
+#arrow-hint {
+  position: absolute;
+  bottom: 170px; left: 55px;
+  color: rgba(255,255,255,0.5);
+  font-size: 13px;
+  text-align: center;
+}
+</style>
+</head>
+<body>
+
+<div id="ui-overlay">
+  <div id="score-panel">SCORE: <span id="score">0</span></div>
+  <div id="credits">💰 <span id="credit-count">3</span></div>
+  <div id="insert-coin">+ コイン</div>
+
+  <div id="joystick-zone">
+    <div id="joystick-base">
+      <div id="joystick-knob"></div>
+    </div>
+  </div>
+  <div id="arrow-hint">◀ スティックで移動 ▶</div>
+
+  <button id="drop-btn">つかむ!</button>
+  <div id="message"></div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+
+// ============== CONFIG ==============
+const MACHINE_W = 4, MACHINE_D = 4, MACHINE_H = 5;
+const CRANE_Y_TOP = 4.2;
+const CRANE_Y_BOTTOM = 1.2;
+const CLAW_OPEN = 0.6, CLAW_CLOSED = 0.15;
+const MOVE_SPEED = 3.0;
+const DROP_SPEED = 3.5;
+const LIFT_SPEED = 2.0;
+const PRIZE_COUNT = 10;
+const DROP_HOLE_X = 1.6, DROP_HOLE_Z = -1.6;
+
+// ============== STATE ==============
+let score = 0;
+let credits = 3;
+let state = 'idle'; // idle, moving, dropping, grabbing, lifting, returning, releasing, waiting
+let joystickInput = { x: 0, z: 0 };
+let grabbedPrize = null;
+let clawOpenness = CLAW_OPEN;
+let messageTimer = null;
+
+// ============== THREE.JS SETUP ==============
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a2e);
+scene.fog = new THREE.Fog(0x1a1a2e, 15, 30);
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 6, 8);
+camera.lookAt(0, 1.5, 0);
+
+// ============== CANNON.JS SETUP ==============
+const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+world.broadphase = new CANNON.NaiveBroadphase();
+world.solver.iterations = 10;
+
+// ============== LIGHTS ==============
+const ambientLight = new THREE.AmbientLight(0x404060, 0.6);
+scene.add(ambientLight);
+
+const topLight = new THREE.SpotLight(0xffffff, 2, 20, Math.PI / 4, 0.5);
+topLight.position.set(0, MACHINE_H + 2, 0);
+topLight.castShadow = true;
+topLight.shadow.mapSize.set(1024, 1024);
+scene.add(topLight);
+
+const frontLight = new THREE.DirectionalLight(0xaaccff, 0.4);
+frontLight.position.set(0, 3, 8);
+scene.add(frontLight);
+
+// Colored accent lights
+const redLight = new THREE.PointLight(0xff3366, 0.8, 8);
+redLight.position.set(-2, 4, 2);
+scene.add(redLight);
+const blueLight = new THREE.PointLight(0x3366ff, 0.8, 8);
+blueLight.position.set(2, 4, -2);
+scene.add(blueLight);
+
+// ============== MACHINE BOX ==============
+function createMachine() {
+  const group = new THREE.Group();
+
+  // Floor
+  const floorGeo = new THREE.BoxGeometry(MACHINE_W, 0.2, MACHINE_D);
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0x2a2a4a, roughness: 0.3, metalness: 0.5 });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.position.y = 0.1;
+  floor.receiveShadow = true;
+  group.add(floor);
+
+  // Physics floor
+  const floorBody = new CANNON.Body({ mass: 0, shape: new CANNON.Box(new CANNON.Vec3(MACHINE_W/2, 0.1, MACHINE_D/2)) });
+  floorBody.position.set(0, 0.1, 0);
+  world.addBody(floorBody);
+
+  // Glass walls
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x88ccff, transparent: true, opacity: 0.12,
+    roughness: 0.05, metalness: 0.1, transmission: 0.8,
+    thickness: 0.1, side: THREE.DoubleSide
+  });
+
+  const wallConfigs = [
+    { w: MACHINE_W, h: MACHINE_H, d: 0.05, x: 0, z: MACHINE_D/2 },   // front
+    { w: MACHINE_W, h: MACHINE_H, d: 0.05, x: 0, z: -MACHINE_D/2 },  // back
+    { w: 0.05, h: MACHINE_H, d: MACHINE_D, x: -MACHINE_W/2, z: 0 },  // left
+    { w: 0.05, h: MACHINE_H, d: MACHINE_D, x: MACHINE_W/2, z: 0 },   // right
+  ];
+
+  wallConfigs.forEach((c, i) => {
+    // Visual
+    const geo = new THREE.BoxGeometry(c.w, c.h, c.d);
+    const wall = new THREE.Mesh(geo, i === 0 ? glassMat : glassMat.clone());
+    wall.position.set(c.x, c.h/2 + 0.2, c.z);
+    group.add(wall);
+
+    // Physics wall
+    const wallBody = new CANNON.Body({
+      mass: 0,
+      shape: new CANNON.Box(new CANNON.Vec3(c.w/2, c.h/2, c.d/2 + 0.05))
+    });
+    wallBody.position.set(c.x, c.h/2 + 0.2, c.z);
+    world.addBody(wallBody);
+  });
+
+  // Metal frame edges
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xccccdd, roughness: 0.2, metalness: 0.9 });
+  const frameR = 0.06;
+  const edges = [
+    [-MACHINE_W/2, 0.2, -MACHINE_D/2, 0, MACHINE_H, 0],
+    [MACHINE_W/2, 0.2, -MACHINE_D/2, 0, MACHINE_H, 0],
+    [-MACHINE_W/2, 0.2, MACHINE_D/2, 0, MACHINE_H, 0],
+    [MACHINE_W/2, 0.2, MACHINE_D/2, 0, MACHINE_H, 0],
+  ];
+  edges.forEach(([x, y, z]) => {
+    const geo = new THREE.CylinderGeometry(frameR, frameR, MACHINE_H, 8);
+    const mesh = new THREE.Mesh(geo, frameMat);
+    mesh.position.set(x, y + MACHINE_H / 2, z);
+    group.add(mesh);
+  });
+
+  // Top plate
+  const topGeo = new THREE.BoxGeometry(MACHINE_W + 0.2, 0.15, MACHINE_D + 0.2);
+  const topMat = new THREE.MeshStandardMaterial({ color: 0x3a3a5a, roughness: 0.3, metalness: 0.7 });
+  const topPlate = new THREE.Mesh(topGeo, topMat);
+  topPlate.position.y = MACHINE_H + 0.2;
+  group.add(topPlate);
+
+  // Base plate
+  const baseGeo = new THREE.BoxGeometry(MACHINE_W + 0.4, 0.3, MACHINE_D + 0.4);
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0x222244, roughness: 0.4, metalness: 0.5 });
+  const basePlate = new THREE.Mesh(baseGeo, baseMat);
+  basePlate.position.y = 0.0;
+  group.add(basePlate);
+
+  // Drop hole area marker
+  const holeGeo = new THREE.BoxGeometry(1.2, 0.01, 1.2);
+  const holeMat = new THREE.MeshStandardMaterial({ color: 0x44ff44, emissive: 0x22aa22, emissiveIntensity: 0.5, transparent: true, opacity: 0.4 });
+  const hole = new THREE.Mesh(holeGeo, holeMat);
+  hole.position.set(DROP_HOLE_X, 0.22, DROP_HOLE_Z);
+  group.add(hole);
+
+  // Drop hole label
+  const holeLight = new THREE.PointLight(0x44ff44, 0.5, 3);
+  holeLight.position.set(DROP_HOLE_X, 0.8, DROP_HOLE_Z);
+  group.add(holeLight);
+
+  // Rail system (top X-axis)
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x888899, roughness: 0.3, metalness: 0.8 });
+  for (let z of [-1, 1]) {
+    const railGeo = new THREE.BoxGeometry(MACHINE_W - 0.3, 0.08, 0.12);
+    const rail = new THREE.Mesh(railGeo, railMat);
+    rail.position.set(0, CRANE_Y_TOP + 0.3, z * (MACHINE_D / 2 - 0.3));
+    group.add(rail);
+  }
+
+  return group;
+}
+
+const machine = createMachine();
+scene.add(machine);
+
+// ============== CRANE ARM ==============
+const craneGroup = new THREE.Group();
+craneGroup.position.set(0, CRANE_Y_TOP, 0);
+scene.add(craneGroup);
+
+// Cross bar (Z-axis rail)
+const crossBarGeo = new THREE.BoxGeometry(0.1, 0.1, MACHINE_D - 0.3);
+const crossBarMat = new THREE.MeshStandardMaterial({ color: 0xaaaacc, roughness: 0.2, metalness: 0.9 });
+const crossBar = new THREE.Mesh(crossBarGeo, crossBarMat);
+craneGroup.add(crossBar);
+
+// Vertical rod
+const rodGeo = new THREE.CylinderGeometry(0.04, 0.04, 1, 8);
+const rodMat = new THREE.MeshStandardMaterial({ color: 0xccccee, roughness: 0.2, metalness: 0.9 });
+const rod = new THREE.Mesh(rodGeo, rodMat);
+rod.position.y = -0.5;
+craneGroup.add(rod);
+
+// Wire (thin line from rod to claw)
+const wireGeo = new THREE.CylinderGeometry(0.01, 0.01, 1, 4);
+const wireMat = new THREE.MeshStandardMaterial({ color: 0xdddddd });
+const wire = new THREE.Mesh(wireGeo, wireMat);
+wire.position.y = -1.5;
+craneGroup.add(wire);
+
+// Claw group
+const clawGroup = new THREE.Group();
+clawGroup.position.y = -1;
+craneGroup.add(clawGroup);
+
+// Claw hub
+const hubGeo = new THREE.CylinderGeometry(0.1, 0.12, 0.15, 8);
+const hubMat = new THREE.MeshStandardMaterial({ color: 0xff6644, roughness: 0.3, metalness: 0.7 });
+const hub = new THREE.Mesh(hubGeo, hubMat);
+clawGroup.add(hub);
+
+// Claw fingers
+const clawFingers = [];
+const fingerMat = new THREE.MeshStandardMaterial({ color: 0xddddee, roughness: 0.2, metalness: 0.8 });
+for (let i = 0; i < 3; i++) {
+  const angle = (i / 3) * Math.PI * 2;
+  const finger = new THREE.Group();
+
+  const upperGeo = new THREE.BoxGeometry(0.05, 0.4, 0.05);
+  const upper = new THREE.Mesh(upperGeo, fingerMat);
+  upper.position.y = -0.2;
+  finger.add(upper);
+
+  const lowerGeo = new THREE.BoxGeometry(0.04, 0.25, 0.04);
+  const lower = new THREE.Mesh(lowerGeo, fingerMat);
+  lower.position.set(0, -0.5, 0);
+  lower.rotation.z = 0.3;
+  finger.add(lower);
+
+  // Tip
+  const tipGeo = new THREE.SphereGeometry(0.04, 6, 6);
+  const tip = new THREE.Mesh(tipGeo, fingerMat);
+  tip.position.set(0.05, -0.6, 0);
+  finger.add(tip);
+
+  finger.position.set(Math.sin(angle) * 0.1, -0.07, Math.cos(angle) * 0.1);
+  finger.userData.baseAngle = angle;
+  clawGroup.add(finger);
+  clawFingers.push(finger);
+}
+
+// ============== PRIZES ==============
+const prizes = [];
+const prizeColors = [
+  0xff4466, 0x44ff66, 0x4466ff, 0xffaa00, 0xff66cc,
+  0x00ccff, 0xff6600, 0xaa44ff, 0xffff00, 0x00ffaa
+];
+const prizeShapes = ['sphere', 'box', 'cylinder'];
+
+function createPrize(index) {
+  const shape = prizeShapes[index % prizeShapes.length];
+  const color = prizeColors[index % prizeColors.length];
+  const size = 0.28 + Math.random() * 0.12;
+
+  let geo, cannonShape;
+  if (shape === 'sphere') {
+    geo = new THREE.SphereGeometry(size, 16, 16);
+    cannonShape = new CANNON.Sphere(size);
+  } else if (shape === 'box') {
+    geo = new THREE.BoxGeometry(size * 1.6, size * 1.6, size * 1.6);
+    cannonShape = new CANNON.Box(new CANNON.Vec3(size * 0.8, size * 0.8, size * 0.8));
+  } else {
+    geo = new THREE.CylinderGeometry(size * 0.8, size * 0.8, size * 1.4, 12);
+    cannonShape = new CANNON.Cylinder(size * 0.8, size * 0.8, size * 1.4, 8);
+  }
+
+  const mat = new THREE.MeshStandardMaterial({
+    color, roughness: 0.3, metalness: 0.4,
+    emissive: color, emissiveIntensity: 0.1
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+
+  const body = new CANNON.Body({
+    mass: 1,
+    shape: cannonShape,
+    linearDamping: 0.4,
+    angularDamping: 0.4
+  });
+
+  const spread = 1.2;
+  const x = (Math.random() - 0.5) * spread * 2;
+  const z = (Math.random() - 0.5) * spread * 2;
+  const y = 1.5 + index * 0.5;
+
+  body.position.set(x, y, z);
+  body.quaternion.setFromEuler(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+
+  world.addBody(body);
+  scene.add(mesh);
+
+  const prize = { mesh, body, shape, size, scored: false, value: (index % 3 + 1) * 100 };
+  prizes.push(prize);
+  return prize;
+}
+
+for (let i = 0; i < PRIZE_COUNT; i++) {
+  createPrize(i);
+}
+
+// ============== DROP ZONE SENSOR ==============
+function checkDropZone(prize) {
+  const p = prize.body.position;
+  return (
+    Math.abs(p.x - DROP_HOLE_X) < 0.7 &&
+    Math.abs(p.z - DROP_HOLE_Z) < 0.7 &&
+    p.y < 0.8
+  );
+}
+
+// ============== CRANE POSITION ==============
+let craneX = 0, craneZ = 0;
+let craneTargetY = CRANE_Y_TOP;
+let clawY = CRANE_Y_TOP;
+
+function getClawWorldPos() {
+  return new THREE.Vector3(craneX, clawY + clawGroup.position.y, craneZ);
+}
+
+// ============== JOYSTICK ==============
+const joystickBase = document.getElementById('joystick-base');
+const joystickKnob = document.getElementById('joystick-knob');
+const joystickZone = document.getElementById('joystick-zone');
+let joystickActive = false;
+let joystickCenter = { x: 0, y: 0 };
+const joystickRadius = 50;
+
+function handleJoystickStart(e) {
+  e.preventDefault();
+  const touch = e.touches ? e.touches[0] : e;
+  const rect = joystickBase.getBoundingClientRect();
+  joystickCenter = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  joystickActive = true;
+  handleJoystickMove(e);
+}
+
+function handleJoystickMove(e) {
+  if (!joystickActive) return;
+  e.preventDefault();
+  const touch = e.touches ? e.touches[0] : e;
+  let dx = touch.clientX - joystickCenter.x;
+  let dy = touch.clientY - joystickCenter.y;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+  if (dist > joystickRadius) {
+    dx = dx / dist * joystickRadius;
+    dy = dy / dist * joystickRadius;
+  }
+  joystickKnob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+  joystickInput.x = dx / joystickRadius;
+  joystickInput.z = dy / joystickRadius;
+}
+
+function handleJoystickEnd(e) {
+  joystickActive = false;
+  joystickKnob.style.transform = 'translate(-50%, -50%)';
+  joystickInput.x = 0;
+  joystickInput.z = 0;
+}
+
+joystickZone.addEventListener('touchstart', handleJoystickStart, { passive: false });
+joystickZone.addEventListener('touchmove', handleJoystickMove, { passive: false });
+joystickZone.addEventListener('touchend', handleJoystickEnd);
+joystickZone.addEventListener('mousedown', handleJoystickStart);
+window.addEventListener('mousemove', handleJoystickMove);
+window.addEventListener('mouseup', handleJoystickEnd);
+
+// Keyboard fallback
+const keys = {};
+window.addEventListener('keydown', e => keys[e.key] = true);
+window.addEventListener('keyup', e => keys[e.key] = false);
+
+// ============== BUTTONS ==============
+const dropBtn = document.getElementById('drop-btn');
+const insertCoinBtn = document.getElementById('insert-coin');
+const scoreEl = document.getElementById('score');
+const creditEl = document.getElementById('credit-count');
+const messageEl = document.getElementById('message');
+
+function showMessage(text, duration = 2000) {
+  messageEl.textContent = text;
+  messageEl.classList.add('show');
+  if (messageTimer) clearTimeout(messageTimer);
+  messageTimer = setTimeout(() => messageEl.classList.remove('show'), duration);
+}
+
+function startGame() {
+  if (credits <= 0) {
+    showMessage('コインを入れてね！');
+    return;
+  }
+  if (state !== 'idle') return;
+  credits--;
+  creditEl.textContent = credits;
+  state = 'moving';
+  showMessage('クレーンを動かそう！', 1500);
+}
+
+dropBtn.addEventListener('touchstart', e => { e.preventDefault(); handleDrop(); }, { passive: false });
+dropBtn.addEventListener('click', handleDrop);
+
+function handleDrop() {
+  if (state === 'idle') {
+    startGame();
+    return;
+  }
+  if (state !== 'moving') return;
+  state = 'dropping';
+  craneTargetY = CRANE_Y_BOTTOM;
+}
+
+insertCoinBtn.addEventListener('click', () => {
+  credits += 3;
+  creditEl.textContent = credits;
+  showMessage('3クレジット追加！', 1500);
+});
+
+// ============== GRAB LOGIC ==============
+function findNearestPrize() {
+  const clawPos = getClawWorldPos();
+  let nearest = null, nearestDist = 0.6; // grab radius
+  for (const p of prizes) {
+    if (p.scored) continue;
+    const d = clawPos.distanceTo(new THREE.Vector3(p.body.position.x, p.body.position.y, p.body.position.z));
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = p;
+    }
+  }
+  return nearest;
+}
+
+// ============== UPDATE LOOP ==============
+const clock = new THREE.Clock();
+
+function updateCrane(dt) {
+  const limit = MACHINE_W / 2 - 0.4;
+  const limitZ = MACHINE_D / 2 - 0.4;
+
+  // Keyboard input
+  if (keys['ArrowLeft'] || keys['a']) joystickInput.x = -1;
+  if (keys['ArrowRight'] || keys['d']) joystickInput.x = 1;
+  if (keys['ArrowUp'] || keys['w']) joystickInput.z = -1;
+  if (keys['ArrowDown'] || keys['s']) joystickInput.z = 1;
+  if (keys[' ']) handleDrop();
+
+  switch (state) {
+    case 'moving':
+      craneX += joystickInput.x * MOVE_SPEED * dt;
+      craneZ += joystickInput.z * MOVE_SPEED * dt;
+      craneX = Math.max(-limit, Math.min(limit, craneX));
+      craneZ = Math.max(-limitZ, Math.min(limitZ, craneZ));
+      clawOpenness = CLAW_OPEN;
+      clawY = CRANE_Y_TOP;
+      break;
+
+    case 'dropping':
+      clawY -= DROP_SPEED * dt;
+      if (clawY <= CRANE_Y_BOTTOM) {
+        clawY = CRANE_Y_BOTTOM;
+        state = 'grabbing';
+        setTimeout(() => {
+          // Try to grab
+          grabbedPrize = findNearestPrize();
+          if (grabbedPrize) {
+            // Random chance to drop (30%)
+            grabbedPrize._willDrop = Math.random() < 0.3;
+          }
+          state = 'lifting';
+        }, 400);
+      }
+      clawOpenness = CLAW_OPEN;
+      break;
+
+    case 'grabbing':
+      clawOpenness = THREE.MathUtils.lerp(clawOpenness, CLAW_CLOSED, 0.15);
+      break;
+
+    case 'lifting':
+      clawOpenness = CLAW_CLOSED;
+      clawY += LIFT_SPEED * dt;
+
+      if (grabbedPrize) {
+        // Move prize with claw
+        const clawWorldPos = getClawWorldPos();
+        grabbedPrize.body.position.set(clawWorldPos.x, clawWorldPos.y - 0.4, clawWorldPos.z);
+        grabbedPrize.body.velocity.set(0, 0, 0);
+        grabbedPrize.body.angularVelocity.set(0, 0, 0);
+
+        // Maybe drop mid-lift
+        if (grabbedPrize._willDrop && clawY > (CRANE_Y_BOTTOM + CRANE_Y_TOP) / 2) {
+          showMessage('あっ...落ちた！', 1500);
+          grabbedPrize.body.velocity.set((Math.random() - 0.5) * 2, 0, (Math.random() - 0.5) * 2);
+          grabbedPrize = null;
+        }
+      }
+
+      if (clawY >= CRANE_Y_TOP) {
+        clawY = CRANE_Y_TOP;
+        state = 'returning';
+      }
+      break;
+
+    case 'returning':
+      clawOpenness = CLAW_CLOSED;
+      // Move crane to drop zone
+      const dx = DROP_HOLE_X - craneX;
+      const dz = DROP_HOLE_Z - craneZ;
+      const dist = Math.sqrt(dx * dx + dz * dz);
+
+      if (dist > 0.1) {
+        const speed = MOVE_SPEED * 0.8;
+        craneX += (dx / dist) * speed * dt;
+        craneZ += (dz / dist) * speed * dt;
+      } else {
+        craneX = DROP_HOLE_X;
+        craneZ = DROP_HOLE_Z;
+        state = 'releasing';
+      }
+
+      if (grabbedPrize) {
+        const clawWorldPos = getClawWorldPos();
+        grabbedPrize.body.position.set(clawWorldPos.x, clawWorldPos.y - 0.4, clawWorldPos.z);
+        grabbedPrize.body.velocity.set(0, 0, 0);
+        grabbedPrize.body.angularVelocity.set(0, 0, 0);
+      }
+      break;
+
+    case 'releasing':
+      clawOpenness = THREE.MathUtils.lerp(clawOpenness, CLAW_OPEN, 0.1);
+      if (clawOpenness > CLAW_OPEN - 0.05) {
+        if (grabbedPrize) {
+          // Release prize
+          grabbedPrize.body.velocity.set(0, -1, 0);
+
+          // Check if in drop zone
+          setTimeout(() => {
+            if (grabbedPrize && checkDropZone(grabbedPrize)) {
+              score += grabbedPrize.value;
+              scoreEl.textContent = score;
+              grabbedPrize.scored = true;
+              showMessage(`GET! +${grabbedPrize.value}点！🎉`, 2000);
+
+              // Shrink and remove
+              const p = grabbedPrize;
+              setTimeout(() => {
+                scene.remove(p.mesh);
+                world.removeBody(p.body);
+              }, 500);
+            } else {
+              showMessage('惜しい！もう一回！', 1500);
+            }
+            grabbedPrize = null;
+          }, 800);
+        } else {
+          showMessage('つかめなかった...', 1500);
+        }
+        state = 'waiting';
+        setTimeout(() => {
+          state = 'idle';
+          craneX = 0;
+          craneZ = 0;
+          clawY = CRANE_Y_TOP;
+        }, 2000);
+      }
+      break;
+  }
+
+  // Update crane visual
+  craneGroup.position.set(craneX, clawY, craneZ);
+
+  // Update claw fingers
+  clawFingers.forEach(finger => {
+    const angle = finger.userData.baseAngle;
+    const openAmount = clawOpenness;
+    finger.position.set(
+      Math.sin(angle) * (0.1 + openAmount * 0.3),
+      -0.07,
+      Math.cos(angle) * (0.1 + openAmount * 0.3)
+    );
+    // Tilt outward
+    const tiltAxis = new THREE.Vector3(-Math.cos(angle), 0, Math.sin(angle));
+    finger.quaternion.setFromAxisAngle(tiltAxis, openAmount * 0.5);
+  });
+
+  // Update wire length
+  const wireLen = CRANE_Y_TOP - clawY + 1;
+  wire.scale.y = wireLen;
+  wire.position.y = -wireLen / 2;
+  rod.visible = false; // simplified
+
+  // Update button state
+  if (state === 'moving' || state === 'idle') {
+    dropBtn.classList.remove('disabled');
+    dropBtn.textContent = state === 'idle' ? 'START' : 'つかむ!';
+  } else {
+    dropBtn.classList.add('disabled');
+    dropBtn.textContent = '...';
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  // Physics step
+  world.step(1 / 60, dt, 3);
+
+  // Update prize meshes from physics
+  for (const p of prizes) {
+    if (p.scored) continue;
+    p.mesh.position.copy(p.body.position);
+    p.mesh.quaternion.copy(p.body.quaternion);
+  }
+
+  updateCrane(dt);
+
+  // Gentle camera sway
+  const t = clock.elapsedTime;
+  camera.position.x = Math.sin(t * 0.15) * 0.3;
+
+  // Animate lights
+  redLight.intensity = 0.6 + Math.sin(t * 2) * 0.3;
+  blueLight.intensity = 0.6 + Math.cos(t * 2) * 0.3;
+
+  renderer.render(scene, camera);
+}
+
+// ============== RESIZE ==============
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ============== START ==============
+showMessage('STARTを押してね！', 3000);
+animate();
+
+</script>
+</body>
+</html>
